@@ -8,7 +8,7 @@ repos:
   # Ruff: fast linter — import sorting (I), pyflakes (F), pycodestyle (E/W),
   #        bugbear (B).  Auto-fixes safe issues; dangerous fixes require --unsafe-fixes.
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.2
+    rev: v0.17.6
     hooks:
       - id: ruff-check # "ruff check"; the old hook id "ruff" is only kept as a legacy alias
         args: [--fix]
