@@ -348,10 +348,17 @@ class Operator:
     # String representations
     # ------------------------------------------------------------------
 
-    def __repr__(self):
+    def __repr__(self) -> str:
+        """Plain-text form of the operator: the expression O, e.g. ``O[1, 1] + O[2, 2] + O[3, 3] - 3*O[4, 4]``.
+
+        ``simplify(rational=True)`` makes SymPy turn the float coefficients into fractions before
+        simplifying, so 0.5 is printed as 1/2.  A coefficient such as 1/√2 becomes a long fraction
+        of integers: ``str(op)`` (``latex_O``) writes it as a root.
+        """
         return str(self.O.simplify(rational=True))
 
-    def __str__(self):
+    def __str__(self) -> str:
+        """LaTeX form of the operator: the same string as ``latex_O``, e.g. ``O^{V}_{1, 1}+O^{V}_{2, 2}+…``."""
         return self.latex_O
 
     # ------------------------------------------------------------------
@@ -428,6 +435,11 @@ class Operator:
         )
 
     def __rmul__(self, coefficient: float) -> Self:
+        """Scale the operator by a coefficient written on its left, ``2 * op``: the same as ``op * 2``.
+
+        Python calls this method for ``2 * op`` because the number on the left does not know how
+        to multiply an Operator.  The result is that of ``__mul__``.
+        """
         return self.__mul__(coefficient)
 
     def __truediv__(self, coefficient: float) -> Self:
@@ -446,6 +458,10 @@ class Operator:
         )
 
     def __neg__(self) -> Self:
+        """The operator with the opposite sign, ``-op``.
+
+        Every coefficient changes sign; the other attributes (id, irrep, block, …) are kept, as in ``__mul__``.
+        """
         return Operator(
             cgmat=self.cgmat * (-1),
             id=self.id,
@@ -1668,7 +1684,7 @@ def get_op_selection(n_der: int) -> list[Operator]:
         # Tensor - irrep (3,3)
         # (operator 258 cannot be used because it has K=0 always) (TO DO: look better into it to be sure)
         opT2 =      Operator_from_database(256) # = 1,2,{1,2} - 1,3,{1,3} + 2,3,{2,3}
-        opT3 = -2 * Operator_from_database(257) # = 2x 1,2,{1,2} + 1,3,{1,3} -3x 1,4,{1,4} - 2,3,{2,3} +3 2,4,{2,4}
+        opT3 = -2 * Operator_from_database(257) # = 2x 1,2,{1,2} + 1,3,{1,3} - 3x 1,4,{1,4} - 2,3,{2,3} + 3x 2,4,{2,4}
 
         # Tensor - irrep (6,2), block 1 (C=-1)
         opT4 =   Operator_from_database(289) # = 1,3,{1,4} + 1,4,{1,3} - 2,3,{2,4} - 2,4,{2,3}
@@ -2393,6 +2409,11 @@ def irrep_count_table(n_der: int, split: bool = False, group: str | LatticeGroup
     rep_latex_names = group.rep_latex_names
 
     def _count_at_level(k: int) -> list[int]:
+        """Multiplicity of each irrep of the group among the operators with *k* derivatives.
+
+        Entry i is the number of copies of the irrep rep_latex_names[i] in irrep(X) ⊗ (4,1)^k,
+        summed over the five Dirac structures X = S, P, V, A, T.
+        """
         c = [0] * n_irreps
         for si in starting_irreps:
             mults = group.multiplicities(*(si,) + (V,) * k)
@@ -2410,6 +2431,7 @@ def irrep_count_table(n_der: int, split: bool = False, group: str | LatticeGroup
     diff = _count_at_level(n_der)
 
     def _diff_str(d: int) -> str:
+        """Text of a Diff cell: ``+d`` for d > 0, and an empty cell for d = 0 (a count is never negative)."""
         return f"+{d}" if d > 0 else (str(d) if d < 0 else "")
 
     col_w = max(len(name) for name in rep_latex_names) + 2
@@ -2454,15 +2476,17 @@ def decomposition_analysis(
     verbose: bool = False,
     print_count_table: bool = False,
     group: str | LatticeGroup | None = None,
-):
+) -> "pd.DataFrame":  # a string: pandas is optional, and the name pd exists only when it is installed
     """Analyse the irrep content of the tensor product irrep(X) ⊗ (4,1)^{n_der}.
 
     For each irrep appearing in the decomposition the function reports:
 
-    * **Mixing Safe** (Y/N): whether the irrep also appears in any *lower-order*
-      tensor product of the same kind.  An irrep is mixing-safe (Y) only if it
-      first appears at the current order; otherwise renormalisation can mix it
-      with lower-dimensional operators.
+    * **Mixing Safe** (Y/N): N if the irrep also appears among the operators with
+      fewer derivatives, irrep(X') ⊗ (4,1)^k with k < *n_der*, for any of the five
+      Dirac structures X' = S, P, V, A, T (not only *X*); Y if it first appears at
+      this order.  Renormalisation can mix an irrep marked N with operators of lower
+      dimension.  The check compares the irreps only: it does not take the C-parity
+      into account, nor the operators of the same dimension.
     * **Multiplicity**: the number of independent copies of the irrep.
     * **Symmetry** (if *operator_dict* is given): the index-permutation symmetry
       of the operators in the irrep.

@@ -1003,7 +1003,7 @@ class cg_calc:
         A new computation no longer goes through them: cg_calc builds cg_dict directly from the
         numerical coefficients of the projection, with the same result to the last bit, and builds
         the raw blocks only to store them (save_raw).  They are still what prescription_changed
-        re-uses, and what the tests compare the numerical route with.
+        reuses, and what the tests compare the numerical route with.
 
         For a product loaded from a database they are read from '{product}_raw/' on first
         access (they can be large: unpickling the symbolic expressions takes seconds).  They
@@ -1071,7 +1071,38 @@ class cg_calc:
         author: str = "E.T.",
         clean_tex: bool = True,
     ) -> None:
-        """Generate a LaTeX PDF with all CG coefficients.  Requires pylatex."""
+        """
+        Write a PDF with all the CG coefficients of the tensor product.
+
+        The PDF has one section per irrep of the decomposition, with the matrix M_m of each copy m
+        of the irrep (cg_dict[irep][m - 1]): its rows are the basis of the tensor product, its
+        columns the basis of the irrep (shape (16, 6) for the (6,1) in (4,1)⊗(4,1)).  The file is
+        cg_pdf/<product>.pdf in the working directory (cg_pdf_folder), e.g. cg_pdf/(4, 1)(4, 1).pdf,
+        with the suffix _honeycomb before .pdf for the honeycomb group.  The document is built with
+        pylatex and compiled by the LaTeX installation (latexmk or pdflatex), which must be present.
+
+        Parameters
+        ----------
+        digits : int
+            Number of decimals to which each coefficient is rounded in the PDF (default 5).
+        verbose : bool
+            If True (default), print where the PDF was written.
+        title : str or None
+            Title of the document.  None (default): the factors of the product, e.g.
+            "(4, 1) x (4, 1)", followed by the name of the group in parentheses, e.g. " (W(F₄))",
+            for a group other than H(4).
+        author : str
+            Author written under the title (default "E.T.").
+        clean_tex : bool
+            If True (default), delete the generated .tex file once the PDF is compiled; False keeps
+            it next to the PDF.  It is passed to pylatex's Document.generate_pdf, which removes the
+            other files of the compilation (.aux, .log, …) in both cases.
+
+        Raises
+        ------
+        ImportError
+            If pylatex is not installed.
+        """
         if not _PYLATEX_AVAILABLE:
             raise ImportError("pylatex is required for latex_print().  Install it with: pip install pylatex")
 
