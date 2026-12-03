@@ -199,5 +199,8 @@ H(4), rest-frame channels) are those checked by `tests/test_honeycomb.py`.
   `.github/workflows/tests.yml` runs pre-commit and pytest (Python 3.11–3.14) on every push to `main` and every PR.
   `.github/dependabot.yml` opens monthly grouped PRs for the GitHub Actions and the pre-commit hook revs, but not
   for the Python dependencies, which are unpinned (handling them: CONTRIBUTING.md, "Dependency updates").
+- **Repository protection:** GitHub rulesets (recorded in CONTRIBUTING.md, "Repository settings") block force pushes
+  and deletion of `main`, require a linear history (no merge commits: `git pull --rebase`), and lock the `v*` tags.
+  Never rewrite pushed history or move a release tag: a bad release is fixed with a new patch version.
 - `h4lat-catalogue` writes `operator_catalogue_*.pdf` to the working directory (gitignored). `*.ipynb` files are
   gitignored except `examples/*.ipynb`, and so are `*.txt` files in the repository root (local notes).

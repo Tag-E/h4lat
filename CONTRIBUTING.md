@@ -112,6 +112,35 @@ message in the usual format.
 The Python dependencies in `pyproject.toml` are left out on purpose: h4lat does not pin their versions, so there
 is nothing to bump.
 
+## Repository settings (maintainer)
+
+Some protections of the repository are GitHub settings, not files, so they are recorded here. They were set up once
+on GitHub and need no maintenance:
+
+- *Settings → Rules → Rulesets*, branch ruleset `main`: it targets the default branch, with *Restrict deletions*,
+  *Block force pushes* and *Require linear history*, and an empty bypass list (a user on that list would skip all
+  three rules). Commits are still pushed directly to `main`, but its history can't be rewritten or deleted, not even
+  by mistake (e.g. `git push --force` from an old clone). A push that contains a merge commit is refused: run
+  `git pull --rebase` and push again.
+- *Settings → Rules → Rulesets*, tag ruleset `release tags`: it targets the tags `v*`, with *Restrict updates*,
+  *Restrict deletions* and *Block force pushes*, and an empty bypass list. *Restrict creations* is off, since
+  publishing a release creates its tag. A release tag therefore always points to the code that is on PyPI and Zenodo.
+- *Settings → Environments → pypi*: deployments only from the tags `v*`, so only the release workflow can use the
+  trusted publisher of PyPI.
+- *Settings → General → Pull Requests*: *Allow squash merging* and *Allow rebase merging*, but not *Allow merge
+  commits* (the ruleset `main` refuses them anyway), and *Automatically delete head branches*. Squash a pull request
+  whose commits are only steps of one change (Dependabot, small fixes: see "Dependency updates"), so that it becomes
+  one commit with a message in the usual format. Rebase a branch whose commits are each a meaningful change, e.g. a
+  feature developed on its own branch, to keep them separate on `main`: GitHub copies the commits as they are, so
+  their messages must already have the usual format.
+- *Settings → General → Releases*: *Enable release immutability* stays off. An immutable release is locked when it
+  is published (GitHub recommends attaching all the files to a draft first), while `publish.yml` and `catalogue.yml`
+  attach the package and the catalogues just after the publication. The tag ruleset already protects the tags.
+
+If the history of `main` or a tag really has to change, set the enforcement status of the ruleset to *Disabled*, make
+the change, and set it back to *Active*. A secret (password, token) pushed by mistake must be revoked in any case:
+the repository is public, and rewriting the history doesn't make the secret private again.
+
 ## Making a release (maintainer)
 
 1. Set the new `version` in `pyproject.toml`, `version` and `date-released` in `CITATION.cff`, and the
@@ -120,7 +149,9 @@ is nothing to bump.
    section above it, and update the links at the bottom.
 3. Commit, push, and check that the tests pass on GitHub.
 4. On GitHub, go to *Releases → Draft a new release*. Create the tag `vX.Y.Z` on `main`, use the title
-   `h4lat X.Y.Z`, paste the changelog section as the notes, and publish.
+   `h4lat X.Y.Z`, paste the changelog section as the notes, and publish. The tag can't be moved or deleted
+   afterwards (see "Repository settings"), and PyPI never accepts the same version twice: a mistake in a published
+   release is fixed with a new patch release.
 
 Publishing the release runs `.github/workflows/publish.yml`. The workflow checks that the tag matches the
 version, builds the package, uploads it to [PyPI](https://pypi.org/project/h4lat/) and attaches it to the
