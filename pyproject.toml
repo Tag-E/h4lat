@@ -13,7 +13,7 @@ readme = "README.md"
 # The module headers grant "version 3 of the License, or (at your option) any later version"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
-authors = [{ name = "Emilio Taggi", email = "emilio.taggi@gmail.com" }]
+authors = [{ name = "Emilio Taggi", email = "e.taggi@fz-juelich.de" }]
 requires-python = ">=3.11"
 keywords = [
     "lattice QCD",
