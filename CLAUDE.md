@@ -178,6 +178,10 @@ H(4), rest-frame channels) are those checked by `tests/test_honeycomb.py`.
   "Unreleased".
 - The version number appears in `pyproject.toml`, `CITATION.cff` (`version`, `date-released`), `CHANGELOG.md`
   and the README (BibTeX entry and the `git+…@vX.Y.Z` install line). Change them together.
+- `dependabot-merge.yml` listens to the workflow **named** `tests` (`name:` of `tests.yml`) and starts
+  `tests.yml` on `main` after a merge: renaming either breaks it. The format of the Dependabot commit messages
+  lives in `.github/scripts/dependabot_commit_message.py`, whose test reproduces the messages of 07710a6 and
+  25b7c03: change the format there, together with the test.
 
 ## Conventions
 
@@ -199,6 +203,12 @@ H(4), rest-frame channels) are those checked by `tests/test_honeycomb.py`.
   `.github/workflows/tests.yml` runs pre-commit and pytest (Python 3.11–3.14) on every push to `main` and every PR.
   `.github/dependabot.yml` opens monthly grouped PRs for the GitHub Actions and the pre-commit hook revs, but not
   for the Python dependencies, which are unpinned (handling them: CONTRIBUTING.md, "Dependency updates").
+  `.github/workflows/dependabot-merge.yml` runs after `tests` on each Dependabot PR (`workflow_run`, code of `main`,
+  write token): it writes the commit message with `.github/scripts/dependabot_commit_message.py` (stdlib only,
+  tested by `tests/test_dependabot_commit_message.py`), squash-merges the PR if the tests passed, every commit is
+  Dependabot's and only `.pre-commit-config.yaml` revs changed, and otherwise posts the message as one PR comment.
+  GitHub Actions updates always get the comment: `GITHUB_TOKEN` can't merge changes to `.github/workflows/`. Don't
+  replace it with a PAT or App token with workflow rights (decided against: it could push to `main` and publish).
 - **Repository protection:** GitHub rulesets (recorded in CONTRIBUTING.md, "Repository settings") block force pushes
   and deletion of `main`, require a linear history (no merge commits: `git pull --rebase`), and lock the `v*` tags.
   Never rewrite pushed history or move a release tag: a bad release is fixed with a new patch version.

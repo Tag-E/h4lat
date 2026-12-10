@@ -104,10 +104,37 @@ Dependabot (`.github/dependabot.yml`) checks once a month for new versions of th
 `.github/workflows/` and of the pre-commit hooks (black, ruff). It opens one pull request for each of the two
 groups, and the tests run on it.
 
-A new black or ruff version can reformat the code or report new lint issues, and then the `lint` job of the pull
-request fails. In that case, check out the pull request branch, run `pre-commit run --all-files` and the tests,
-then commit and push the changes to the same branch. Merge with *Squash and merge*, and rewrite the commit
-message in the usual format.
+When the tests of a Dependabot pull request finish, the workflow `.github/workflows/dependabot-merge.yml` writes
+its commit message in the usual format (`.github/scripts/dependabot_commit_message.py`), for example:
+
+```text
+Update ruff to 0.17.6 in pre-commit
+
+- .pre-commit-config.yaml: ruff-pre-commit v0.17.2 -> v0.17.6 (Dependabot)
+```
+
+It squash-merges the pull request with this message when all of the following hold: the tests passed, every commit
+is from Dependabot, and only the hook revisions in `.pre-commit-config.yaml` changed. The `lint` job runs the new
+hooks on the whole code, so for these updates the tests are a complete check. After the merge it starts the tests
+on `main` (a merge made by a workflow would not start them). Otherwise it leaves the pull request open with a
+comment that gives the reason and the commit message, and you merge by hand with *Squash and merge*: the first line
+of the message goes in the title field and the rest in the description (delete any `Co-authored-by:` line that
+GitHub adds). The pull request keeps one comment, updated by each run. The cases are:
+
+- **The tests failed.** A new black or ruff version can reformat the code or report new lint issues. Check out the
+  pull request branch, run `pre-commit run --all-files` and the tests, then commit and push the changes to the same
+  branch. Merge with the message of the comment, plus one bullet for each change you made. If the failure has
+  nothing to do with the update, re-run the failed jobs instead: the pull request is then merged automatically.
+- **Commits that are not from Dependabot**, e.g. your fix above: merge by hand, adding their bullets.
+- **An update of GitHub Actions.** These are never merged automatically. The token of a workflow can't merge
+  changes to `.github/workflows/`, and the tests don't run the release workflows (`publish.yml`, `catalogue.yml`),
+  which use some of these actions. Since the workflows pin major versions (`@v7`), every such update is a new major
+  version: read its release notes for breaking changes, then merge.
+
+To see what the workflow would do with a pull request, open or closed, run it by hand: *Actions →
+dependabot-merge → Run workflow*, with the number of the pull request. This dry run only writes the message and
+the decision in the summary of the run. The automatic merge relies on the rules of `main` (see "Repository
+settings"): a ruleset that required reviews or status checks before merging would stop it.
 
 The Python dependencies in `pyproject.toml` are left out on purpose: h4lat does not pin their versions, so there
 is nothing to bump.
@@ -129,10 +156,11 @@ on GitHub and need no maintenance:
   trusted publisher of PyPI.
 - *Settings → General → Pull Requests*: *Allow squash merging* and *Allow rebase merging*, but not *Allow merge
   commits* (the ruleset `main` refuses them anyway), and *Automatically delete head branches*. Squash a pull request
-  whose commits are only steps of one change (Dependabot, small fixes: see "Dependency updates"), so that it becomes
-  one commit with a message in the usual format. Rebase a branch whose commits are each a meaningful change, e.g. a
-  feature developed on its own branch, to keep them separate on `main`: GitHub copies the commits as they are, so
-  their messages must already have the usual format.
+  whose commits are only steps of one change (small fixes, and the Dependabot updates that `dependabot-merge.yml`
+  does not merge itself: see "Dependency updates"), so that it becomes one commit with a message in the usual
+  format. Rebase a branch whose commits are each a meaningful change, e.g. a feature developed on its own branch,
+  to keep them separate on `main`: GitHub copies the commits as they are, so their messages must already have the
+  usual format.
 - *Settings → General → Releases*: *Enable release immutability* stays off. An immutable release is locked when it
   is published (GitHub recommends attaching all the files to a draft first), while `publish.yml` and `catalogue.yml`
   attach the package and the catalogues just after the publication. The tag ruleset already protects the tags.

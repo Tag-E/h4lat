@@ -1,0 +1,282 @@
+# GitHub Actions workflow: merge the Dependabot pull requests, with a commit message in the format of the repository.
+#
+# Dependabot (.github/dependabot.yml) opens one pull request a month for the pre-commit hooks (black, ruff) and one
+# for the GitHub Actions. This workflow runs when the workflow "tests" (tests.yml) has finished on such a pull
+# request. It writes the commit message in the usual format with .github/scripts/dependabot_commit_message.py, e.g.
+#
+#     Update ruff to 0.17.6 in pre-commit
+#
+#     - .pre-commit-config.yaml: ruff-pre-commit v0.17.2 -> v0.17.6 (Dependabot)
+#
+# and then:
+#   - it squash-merges the pull request with that message if the tests passed, every commit is from Dependabot and
+#     only the hook revisions of .pre-commit-config.yaml changed. The lint job of the tests runs the new hooks on the
+#     whole code, so the tests check these updates completely;
+#   - otherwise it posts the message as a comment on the pull request, with what is left to do, and the maintainer
+#     merges by hand (CONTRIBUTING.md, "Dependency updates"). This is always the case for the updates of GitHub
+#     Actions: the token of a workflow can never merge a change to .github/workflows/, and the tests don't run the
+#     release workflows that use some of these actions, so their release notes should be read first.
+#
+# It runs after "tests" (workflow_run) instead of inside it, as GitHub recommends for jobs that need write access after
+# a Dependabot run: the run of "tests" on the pull request has a read-only token, while this workflow always runs the
+# code of main, with the few rights listed below, and only reads the pull request as data (it never runs its code).
+#
+# It can also be run by hand ("Run workflow" in the Actions tab) with the number of a Dependabot pull request, open or
+# closed. This is a dry run: the commit message and what the workflow would do are written in the summary of the run,
+# and nothing is merged or commented.
+name: dependabot-merge
+
+on:
+  workflow_run:
+    workflows: [tests] # the "name:" of tests.yml: renaming that workflow stops this one
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Number of a Dependabot pull request (dry run: nothing is merged or commented)"
+        required: true
+        type: number
+
+# The token of the workflow gets no rights by default: the job below asks only for those it needs
+permissions: {}
+
+jobs:
+  merge:
+    # Only in the original repository (a fork has its own Dependabot), and only after a run of "tests" on a pull
+    # request from a Dependabot branch (named dependabot/<ecosystem>/<group>-<hash>), or for a dry run
+    if: >-
+      github.repository == 'Tag-E/h4lat' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.event == 'pull_request' &&
+        startsWith(github.event.workflow_run.head_branch, 'dependabot/')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # One run at a time for each pull request: a second run waits for the first one to finish
+    concurrency:
+      group: dependabot-merge-${{ github.event.workflow_run.head_branch || inputs.pr }}
+      cancel-in-progress: false
+    permissions:
+      contents: write # merge the pull request
+      pull-requests: write # comment on the pull request
+      actions: write # start the tests on main after the merge
+    defaults:
+      run:
+        shell: bash # = bash -eo pipefail: a step stops at the first command that fails, also inside a pipe
+    env:
+      GH_TOKEN: ${{ github.token }} # the token used by gh, the GitHub command-line client installed on the runner
+      GH_REPO: ${{ github.repository }} # the repository gh works on
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' }}
+      # The first line of the comment of this workflow on a pull request (invisible on GitHub), to find it again
+      MARKER: "<!-- dependabot-merge -->"
+    steps:
+      # The code of main, with its whole history (to find where the pull request branches off). Only this script
+      # runs: no action or code of the pull request. Git does not need to push (gh merges through the API), so the
+      # token is not stored in the checkout.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Find the pull request and check that this run should handle it. The step output handle=false stops the job
+      # quietly: the pull request is closed, is not Dependabot's, or has a newer commit (whose own tests run decides).
+      - name: Find the pull request
+        id: pr
+        env:
+          INPUT_PR: ${{ inputs.pr }}
+          RUN_PR: ${{ github.event.workflow_run.pull_requests[0].number }}
+          RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          skip() {
+            echo "::notice::$1"
+            echo "handle=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          if [ "$DRY_RUN" = true ]; then
+            PR=$INPUT_PR
+          else
+            PR=$RUN_PR
+            # The event lists the pull request of the run; if it doesn't, look for the open one of the branch
+            if [ -z "$PR" ]; then
+              PR=$(gh pr list --head "$RUN_BRANCH" --state open --json number --jq '.[0].number // empty')
+            fi
+          fi
+          [ -n "$PR" ] || skip "No open pull request for branch $RUN_BRANCH: nothing to do"
+
+          # The pull request as the REST API gives it: author, state, branch and last commit
+          gh api "repos/$GH_REPO/pulls/$PR" > pr.json
+          AUTHOR=$(jq -r .user.login pr.json)
+          HEAD_SHA=$(jq -r .head.sha pr.json)
+          [ "$AUTHOR" = "dependabot[bot]" ] || skip "Pull request #$PR was opened by $AUTHOR, not by Dependabot"
+          if [ "$DRY_RUN" != true ]; then
+            [ "$(jq -r .state pr.json)" = open ] || skip "Pull request #$PR is closed"
+            [ "$HEAD_SHA" = "$RUN_SHA" ] ||
+              skip "The tests ran on $RUN_SHA, but #$PR is now at $HEAD_SHA: the tests of that commit decide"
+          fi
+
+          # The authors of the commits that are not Dependabot, e.g. the maintainer after fixing the code for a new
+          # black. author.login is null for a commit whose e-mail address belongs to no GitHub account: such a commit
+          # is not Dependabot's either.
+          OTHER_AUTHORS=$(gh api "repos/$GH_REPO/pulls/$PR/commits" --paginate \
+            --jq '.[] | select(.author.login != "dependabot[bot]") | .commit.author.name' | sort -u | paste -sd, -)
+
+          {
+            echo "handle=true"
+            echo "number=$PR"
+            echo "head_sha=$HEAD_SHA"
+            echo "branch=$(jq -r .head.ref pr.json)"
+            echo "other_authors=$OTHER_AUTHORS"
+          } >> "$GITHUB_OUTPUT"
+
+      # Write the commit message from the versions that differ between main and the pull request
+      - name: Write the commit message
+        if: steps.pr.outputs.handle == 'true'
+        env:
+          PR: ${{ steps.pr.outputs.number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+        run: |
+          # The commits of the pull request: GitHub keeps them under refs/pull/<number>/head, also once it is closed
+          git fetch --no-tags --quiet origin "+refs/pull/$PR/head:refs/remotes/pr/head"
+          # The commit of main the pull request starts from, so that the commits added to main since then are not
+          # counted as part of the update
+          BASE=$(git merge-base origin/main "$HEAD_SHA")
+          python3 .github/scripts/dependabot_commit_message.py --base "$BASE" --head "$HEAD_SHA" --json > message.json
+          cat message.json
+
+      # Merge the pull request if nothing stands in the way; otherwise comment the message and what is left to do
+      - name: Merge, or comment what is left to do
+        if: steps.pr.outputs.handle == 'true'
+        env:
+          PR: ${{ steps.pr.outputs.number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          BRANCH: ${{ steps.pr.outputs.branch }}
+          OTHER_AUTHORS: ${{ steps.pr.outputs.other_authors }}
+          # How the tests ended; a dry run has no tests run and assumes that they passed
+          CONCLUSION: ${{ github.event.workflow_run.conclusion || 'success' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          TITLE=$(jq -r .title message.json)
+          # -j writes the body without a final newline, like the messages written in the merge box of GitHub
+          jq -j .body message.json > body.txt
+          UNRECOGNISED=$(jq -r '.unrecognised_files | map("`" + . + "`") | join(", ")' message.json)
+          WORKFLOWS_CHANGED=$(jq -r .workflow_files_changed message.json)
+
+          # Why the pull request is not merged automatically; empty if it can be. The first reason that applies wins.
+          # Each reason is one paragraph of the comment, built with += in pieces: in a comment, GitHub would show a
+          # line break for every newline.
+          case "$CONCLUSION" in
+            success) REASON="" ;;
+            cancelled | skipped | stale)
+              # The run was replaced by a newer one (a new commit, or a re-run), whose end starts this workflow again
+              echo "::notice::The tests were $CONCLUSION: the next run of the tests decides"
+              exit 0 ;;
+            *)
+              REASON="The tests did not pass ($CONCLUSION), so this pull request was not merged. A new black or ruff "
+              REASON+="often reformats the code or finds new lint issues: check out the branch "
+              REASON+="(\`git fetch origin && git switch $BRANCH\`), run \`pre-commit run --all-files\` and the "
+              REASON+="tests, then commit and push the changes. Then merge by hand with the message below, adding one "
+              REASON+="bullet for each change you made. If the failure has nothing to do with the update, re-run the "
+              REASON+="failed jobs instead: if they pass, the pull request is merged automatically." ;;
+          esac
+          if [ -z "$REASON" ] && [ -n "$OTHER_AUTHORS" ]; then
+            REASON="This pull request has commits that are not from Dependabot (by $OTHER_AUTHORS), so it is not "
+            REASON+="merged automatically. Check them, then merge by hand with the message below, adding one bullet "
+            REASON+="for each change made by hand."
+          fi
+          if [ -z "$REASON" ] && [ "$WORKFLOWS_CHANGED" = true ]; then
+            REASON="This pull request updates GitHub Actions used by the workflows, so it is not merged "
+            REASON+="automatically: the token of a workflow can't merge changes to \`.github/workflows/\`, and the "
+            REASON+="tests don't run the release workflows (\`publish.yml\`, \`catalogue.yml\`) that use some of "
+            REASON+="these actions. Read the release notes above for breaking changes, then merge by hand with the "
+            REASON+="message below."
+          fi
+          if [ -z "$REASON" ] && [ -n "$UNRECOGNISED" ]; then
+            REASON="This pull request changes files that hold no dependency this workflow knows ($UNRECOGNISED), so "
+            REASON+="it is not merged automatically. Check them, then merge by hand with the message below, adding "
+            REASON+="one bullet for each change it does not describe."
+          fi
+          if [ -z "$REASON" ] && [ -z "$TITLE" ]; then
+            REASON="No version update was found in this pull request, so it is not merged automatically. Check it, "
+            REASON+="and merge or close it by hand."
+          fi
+
+          # The message as a block that can be copied, or a note if there is none
+          message_block() {
+            if [ -n "$TITLE" ]; then
+              echo '```text'
+              echo "$TITLE"
+              echo
+              cat body.txt
+              echo
+              echo '```'
+            else
+              echo "(No commit message: no version update was found.)"
+            fi
+          }
+
+          # Post the comment of this workflow on the pull request, or edit it if it is already there, so that the pull
+          # request keeps a single, up-to-date comment. "edit-only" is for a merged pull request: an earlier comment
+          # is updated, but nothing is posted if there is none.
+          comment() {
+            local text=$1 mode=${2:-}
+            {
+              echo "$MARKER"
+              echo "$text"
+              echo
+              if [ "$mode" = edit-only ]; then
+                echo "Commit message of the merge:"
+              else
+                printf '%s' 'Commit message for **Squash and merge**: the first line goes in the title field and the '
+                printf '%s' 'rest in the description, where any `Co-authored-by:` line added by GitHub should be '
+                echo 'deleted (see CONTRIBUTING.md, "Dependency updates").'
+              fi
+              echo
+              message_block
+              echo
+              echo "<sub>Written by the workflow [dependabot-merge]($RUN_URL) for commit $HEAD_SHA.</sub>"
+            } > comment.md
+            # The comments come as one JSON list per page of 30; jq looks for those of the bot of the workflows that
+            # start with the marker, and the last one is kept
+            local id
+            id=$(gh api "repos/$GH_REPO/issues/$PR/comments" --paginate |
+              jq -r --arg marker "$MARKER" \
+                '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith($marker))) | .id' |
+              tail -n 1)
+            if [ -n "$id" ]; then
+              gh api --method PATCH "repos/$GH_REPO/issues/comments/$id" -F body=@comment.md > /dev/null
+            elif [ "$mode" != edit-only ]; then
+              gh api --method POST "repos/$GH_REPO/issues/$PR/comments" -F body=@comment.md > /dev/null
+            fi
+          }
+
+          # The decision and the message in the summary of the run (shown on the page of the run)
+          {
+            echo "## Dependabot pull request #$PR"
+            echo
+            if [ "$DRY_RUN" = true ]; then
+              echo "**Dry run**: nothing is merged or commented. With passing tests, the workflow would:"
+              echo
+            fi
+            if [ -n "$REASON" ]; then echo "Not merge it. $REASON"; else echo "Merge it with the message below."; fi
+            echo
+            message_block
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$DRY_RUN" = true ]; then
+            exit 0
+          fi
+
+          if [ -n "$REASON" ]; then
+            comment "$REASON"
+            echo "::notice::Pull request #$PR is left to the maintainer: see the comment on it"
+            exit 0
+          fi
+
+          # Squash-merge with the message. --match-head-commit makes GitHub refuse the merge if a commit was pushed
+          # after the one the tests ran on, so that only tested code is merged.
+          gh pr merge "$PR" --squash --subject "$TITLE" --body-file body.txt --match-head-commit "$HEAD_SHA"
+          # A comment left by an earlier run (e.g. tests that failed before a re-run) is updated, not left stale
+          comment "The tests passed, and this pull request was merged automatically with the message below." edit-only
+          # Run the tests on main for the merged commit. A merge made with the token of a workflow starts no other
+          # workflow (GitHub's protection against loops), so "tests" would not run on its own; starting a workflow
+          # by hand (workflow_dispatch) is the exception GitHub allows.
+          gh workflow run tests.yml --ref main

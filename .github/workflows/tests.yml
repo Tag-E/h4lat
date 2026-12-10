@@ -1,6 +1,8 @@
 # GitHub Actions workflow: lint the code and run the test suite on GitHub's servers.
 # It runs for every push to main, for every pull request, and on demand ("Run workflow" in the Actions tab).
 # The result is shown next to each commit and in the "tests" badge of the README.
+# When it finishes on a Dependabot pull request, dependabot-merge.yml merges the pull request or comments on it; that
+# workflow finds this one by its name, "tests", and also starts it on main after a merge.
 name: tests
 
 on:
