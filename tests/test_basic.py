@@ -1181,6 +1181,39 @@ def test_operator_without_indices_arithmetic_and_hdf5(tmp_path):
         assert op_r.cgmat.shape == op.cgmat.shape and np.array_equal(op_r.cgmat, op.cgmat)
 
 
+def test_operator_subtraction_is_the_addition_of_the_negative():
+    """a - b is a + (-b): the cgmat of a.cgmat - b.cgmat to the last bit, the irrep and block kept only if shared."""
+    pairs = [
+        (Operator_from_database(117), Operator_from_database(118)),  # V, irrep (4,1), both in block 2
+        (Operator_from_database(117), Operator_from_database(121)),  # V, irrep (4,1), blocks 2 and 3
+        (Operator_from_database(129), Operator_from_database(133)),  # V, irreps (4,2) and (4,4)
+        # T, irrep (8,1); dividing by 3 gives coefficients that are not exact in floating point
+        (Operator_from_database(66), Operator_from_database(70) / 3),
+    ]
+    for a, b in pairs:
+        difference = a - b
+        # the formula used by Operator.__sub__ before it was written as a + (-b)
+        assert difference.cgmat.tobytes() == np.round(a.cgmat - b.cgmat, decimals=13).tobytes()
+        assert (difference.id, difference.index_block, difference.X, difference.n) == (None, None, a.X, a.n)
+        same_irrep = a.irrep == b.irrep
+        assert difference.irrep == (a.irrep if same_irrep else None)
+        assert difference.block == (a.block if same_irrep and a.block == b.block else None)
+
+    # the checks name the subtraction
+    with pytest.raises(ValueError, match="Operator subtraction requires equal X"):
+        _ = Operator_from_database(117) - Operator_from_database(181)  # V and A
+    other_projector = Operator_from_database(118)
+    other_projector.set_polarization_matrix(2)
+    with pytest.raises(ValueError, match="Operator subtraction requires equal gamma_pol_index"):
+        _ = Operator_from_database(117) - other_projector
+
+    # an operator minus itself: every coefficient vanishes, and O is SymPy's zero (not the int 0)
+    zero = Operator_from_database(117) - Operator_from_database(117)
+    assert not zero.cgmat.any()
+    assert isinstance(zero.O, sym.Expr) and zero.O == 0
+    assert repr(zero) == "0"
+
+
 def _metadata(op):
     """The fields of an operator that Operator.save stores in the file name."""
     return (op.id, op.n, op.X, op.irrep, op.block, op.index_block)

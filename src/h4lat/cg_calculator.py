@@ -655,7 +655,11 @@ def _load_group_matrices(folder: str, group_name: str) -> tuple[np.ndarray, ...]
             elements = []
             for i in range(group.order):
                 with open(f'{folder}/{label}/{i}.npy', 'rb') as f:
-                    elements.append(np.load(f, allow_pickle=True))
+                    # The matrices are plain float arrays, which np.load reads with its default
+                    # allow_pickle=False.  That default also refuses a file holding pickled Python
+                    # objects: unpickling can run arbitrary code, and the folder may be a local one
+                    # in the working directory (./h4_ele), not the bundled data.
+                    elements.append(np.load(f))
             mats = _stack(elements, dim)
         else:
             mats = np.asarray(np.load(f'{folder}/{label}.npy'), dtype=float)
@@ -991,7 +995,8 @@ class cg_calc:
             self.cg_dict = {}
             for file in _sorted_cg_files(self.cg_folder):
                 irep = int(file.stem.split("_")[0])
-                self.cg_dict.setdefault(irep, []).append(np.load(file, allow_pickle=True))
+                # plain float arrays: loaded without pickle, as in _load_group_matrices
+                self.cg_dict.setdefault(irep, []).append(np.load(file))
 
     @property
     def raw_cg(self) -> dict[tuple[int, int], np.ndarray]:
@@ -1019,6 +1024,8 @@ class cg_calc:
                     f"{folder} (they are not bundled for products of more than three irreps of H(4), nor for the "
                     "honeycomb group): recompute them with force_computation=True and save_raw=True"
                 )
+            # Unlike the coefficients, the raw blocks are arrays of SymPy expressions (dtype object),
+            # which np.save can only store by pickling them: reading them needs allow_pickle=True.
             self._raw_cg = {
                 tuple(int(x) for x in file.stem.split("_")): np.load(file, allow_pickle=True)
                 for file in _sorted_cg_files(folder)
@@ -1104,7 +1111,7 @@ class cg_calc:
             If pylatex is not installed.
         """
         if not _PYLATEX_AVAILABLE:
-            raise ImportError("pylatex is required for latex_print().  Install it with: pip install pylatex")
+            raise ImportError('pylatex is required for latex_print().  Install it with: pip install "h4lat[full]"')
 
         if title is None:
             title = ' x '.join([str(ir) for ir in self.chosen_irreps])
@@ -1625,8 +1632,11 @@ def print_CGmat(cgmat: np.ndarray, digits: int = 5) -> None:
 ######################## Execution of the program as Main ###################
 
 if __name__ == "__main__":
-    # python cg_calculator.py [n] [scalar|pseudoscalar|vector|axial|tensor|all]: compute (and print to
+    # python -m h4lat.cg_calculator [n] [scalar|pseudoscalar|vector|axial|tensor|all]: compute (and print to
     # PDF) the CG coefficients of the leading irrep of the chosen Dirac structure times n-1 (4,1) factors.
+    # (-m runs the file as a module of the package h4lat: run as a script, python cg_calculator.py, it stops at its
+    # relative imports, from . import honeycomb as _honeycomb.  Python warns that h4lat.cg_calculator is already
+    # in sys.modules, because h4lat/__init__.py imports it first: the warning is harmless here.)
     n = 2
     if len(sys.argv) > 1:
         try:

@@ -428,7 +428,8 @@ def test_cg_dict_follows_multiplicity_order(group, irreps):
     for irep, blocks in cg.cg_dict.items():
         assert len(blocks) == cg.mul_list[irep]
         for m, C in enumerate(blocks):
-            assert np.array_equal(C, np.load(f"{cg.cg_folder}/{irep}_{m}.npy", allow_pickle=True))
+            # np.load without allow_pickle: the stored coefficients must be plain numeric arrays
+            assert np.array_equal(C, np.load(f"{cg.cg_folder}/{irep}_{m}.npy"))
 
 
 # ---------------------------------------------------------------------------

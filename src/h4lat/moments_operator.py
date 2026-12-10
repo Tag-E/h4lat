@@ -365,21 +365,50 @@ class Operator:
     # Arithmetic — operators form a vector space over the reals
     # ------------------------------------------------------------------
 
-    def __add__(self, other: Self) -> Self:
-        """Add two operators with matching X, index count, polarisation index and group."""
+    def _check_compatible(self, other: Self, operation: str) -> None:
+        """Raise ValueError unless *other* can be added to or subtracted from this operator.
+
+        The two operators must have
+        * the same Dirac structure X and number of indices, so that their cgmat tensors have the
+          same shape and their entries multiply the same operators O^X;
+        * the same polarisation index, because the kinematic factor K of the result is computed
+          with a single projector;
+        * the same lattice group, because the same irrep label means different irreps in different
+          groups.
+
+        Parameters
+        ----------
+        other : Operator
+            The operator to combine with this one.
+        operation : str
+            Name of the operation, ``'addition'`` or ``'subtraction'``, written in the error message.
+
+        Raises
+        ------
+        ValueError
+            If the X, the number of indices, the polarisation index or the lattice group differ.
+        """
         if self.X != other.X or self.n != other.n:
-            raise ValueError("Operator addition requires equal X and number of indices.")
+            raise ValueError(f"Operator {operation} requires equal X and number of indices.")
         if self.gamma_pol_index != other.gamma_pol_index:
             raise ValueError(
-                "Operator addition requires equal gamma_pol_index "
+                f"Operator {operation} requires equal gamma_pol_index "
                 f"(got {self.gamma_pol_index} and {other.gamma_pol_index})."
             )
         if self.group != other.group:
-            # the same irrep label means different irreps in different groups
             raise ValueError(
-                f"Operator addition requires operators of the same lattice group "
+                f"Operator {operation} requires operators of the same lattice group "
                 f"(got {self.group} and {other.group})."
             )
+
+    def __add__(self, other: Self) -> Self:
+        """Add two operators with matching X, index count, polarisation index and group.
+
+        The sum has no id and no index_block.  It keeps the irrep only if the two operators have
+        the same irrep, and the block only if they also have the same block; otherwise these
+        fields are None.
+        """
+        self._check_compatible(other, "addition")
         new_irrep = self.irrep if self.irrep == other.irrep else None
         new_block = self.block if (new_irrep and self.block == other.block) else None
         return Operator(
@@ -394,32 +423,16 @@ class Operator:
         )
 
     def __sub__(self, other: Self) -> Self:
-        """Subtract two operators with matching X, index count, polarisation index and group."""
-        if self.X != other.X or self.n != other.n:
-            raise ValueError("Operator subtraction requires equal X and number of indices.")
-        if self.gamma_pol_index != other.gamma_pol_index:
-            raise ValueError(
-                "Operator subtraction requires equal gamma_pol_index "
-                f"(got {self.gamma_pol_index} and {other.gamma_pol_index})."
-            )
-        if self.group != other.group:
-            # the same irrep label means different irreps in different groups
-            raise ValueError(
-                f"Operator subtraction requires operators of the same lattice group "
-                f"(got {self.group} and {other.group})."
-            )
-        new_irrep = self.irrep if self.irrep == other.irrep else None
-        new_block = self.block if (new_irrep and self.block == other.block) else None
-        return Operator(
-            cgmat=np.round(self.cgmat - other.cgmat, decimals=13),
-            id=None,
-            X=self.X,
-            irrep=new_irrep,
-            block=new_block,
-            index_block=None,
-            gamma_pol_index=self.gamma_pol_index,
-            group=self.group,
-        )
+        """Subtract two operators with matching X, index count, polarisation index and group.
+
+        ``a - b`` is computed as ``a + (-b)``, so the result follows the rules of ``__add__``.  Its
+        cgmat is the same to the last bit as ``a.cgmat - b.cgmat`` rounded as in ``__add__``,
+        because a floating-point subtraction is the addition of the negated number, and the
+        negation is exact.  The checks run here first, so that an error message names the
+        subtraction.
+        """
+        self._check_compatible(other, "subtraction")
+        return self + (-other)
 
     def __mul__(self, coefficient: float) -> Self:
         """Scale the operator by a numeric coefficient."""
@@ -670,7 +683,7 @@ class Operator:
 ########### Auxiliary Functions #################
 
 
-def symO_from_Cgmat(cgmat: np.ndarray) -> sym.core.add.Add:
+def symO_from_Cgmat(cgmat: np.ndarray) -> sym.Expr:
     """Build a symbolic expression for the operator from its CG tensor.
 
     Constructs the formal sum
@@ -687,10 +700,16 @@ def symO_from_Cgmat(cgmat: np.ndarray) -> sym.core.add.Add:
     Returns
     -------
     sympy.Expr
+        A sum of terms (``sympy.Add``), a single term (``sympy.Mul``) if only one
+        coefficient is non-zero, or SymPy's zero if all of them vanish.
     """
     n = cgmat.ndim
     O = ArraySymbol("O", (5,) * n)
-    operator_symbol = 0
+    # Start from SymPy's exact zero, not the Python int 0, so that the result is a SymPy
+    # expression also when every coefficient vanishes (as for op - op): Operator.__repr__,
+    # for instance, calls its simplify().  Adding a term to SymPy's zero gives the same
+    # expression as adding it to the int 0.
+    operator_symbol = sym.S.Zero
     # Only the non-zero coefficients contribute: skipping the zeros gives the same
     # expression, but is much faster for many indices (a T operator with three
     # derivatives has 4⁵ = 1024 entries, almost all of them zero).
@@ -758,7 +777,7 @@ def _exact_number(x: float, max_denominator: int = 10**4, rtol: float = 1e-10) -
     return sym.Float(x)
 
 
-def diracO_from_cgmat(cgmat: np.ndarray, X: str) -> sym.core.add.Add:
+def diracO_from_cgmat(cgmat: np.ndarray, X: str) -> sym.Matrix:
     """Construct the Dirac-space matrix form of the operator.
 
     For structure X and CG tensor c_{i₁…iₙ} this returns the matrix
@@ -784,7 +803,9 @@ def diracO_from_cgmat(cgmat: np.ndarray, X: str) -> sym.core.add.Add:
 
     Returns
     -------
-    sympy 4×4 matrix expression
+    sympy.Matrix
+        The 4×4 Dirac-space matrix M(p), with exact coefficients; its entries are
+        polynomials in p₁, p₂, p₃ and E (through p₄ = iE).
     """
     if X not in ['V', 'A', 'T', 'S', 'P']:
         raise ValueError("X must be 'V', 'A', 'T', 'S' or 'P'.")
@@ -820,7 +841,7 @@ def diracO_from_cgmat(cgmat: np.ndarray, X: str) -> sym.core.add.Add:
     return op
 
 
-def Kfactor_from_diracO(operator: sym.core.add.Add, gamma_pol_index: int = 0) -> sym.core.mul.Mul:
+def Kfactor_from_diracO(operator: sym.Matrix, gamma_pol_index: int = 0) -> sym.Expr:
     """Derive the symbolic kinematic factor from the Dirac-space operator matrix.
 
     The kinematic factor is defined as the ratio
@@ -838,8 +859,8 @@ def Kfactor_from_diracO(operator: sym.core.add.Add, gamma_pol_index: int = 0) ->
 
     Parameters
     ----------
-    operator : sympy matrix expression
-        4×4 Dirac-space operator matrix M(p).
+    operator : sympy.Matrix
+        4×4 Dirac-space operator matrix M(p), as built by ``diracO_from_cgmat``.
     gamma_pol_index : int, optional
         Index selecting which polarisation projector to use (default 0).
         The six choices are, in order:
@@ -854,7 +875,9 @@ def Kfactor_from_diracO(operator: sym.core.add.Add, gamma_pol_index: int = 0) ->
 
     Returns
     -------
-    sympy scalar expression
+    sympy.Expr
+        The kinematic factor K, a function of m_N, E(p), p₁, p₂ and p₃ (exactly 0
+        if the operator does not contribute with this projector).
     """
     if not 0 <= gamma_pol_index <= 5:
         raise ValueError(f"gamma_pol_index must be 0–5, got {gamma_pol_index}.")
@@ -1682,7 +1705,8 @@ def get_op_selection(n_der: int) -> list[Operator]:
         opT1 =  2 * Operator_from_database(255) # = 2x 1,2,{3,4} + 1,3,{2,4} + 1,4,{2,3} - 2,3,{1,4} - 2,4,{1,3}
 
         # Tensor - irrep (3,3)
-        # (operator 258 cannot be used because it has K=0 always) (TO DO: look better into it to be sure)
+        # (operator 258 is not used: its K vanishes with the default polarisation projector,
+        #  gamma_pol_index=0, i.e. Γ_pol = ½(1 + γ₄)(1 − i γ₁γ₂))
         opT2 =      Operator_from_database(256) # = 1,2,{1,2} - 1,3,{1,3} + 2,3,{2,3}
         opT3 = -2 * Operator_from_database(257) # = 2x 1,2,{1,2} + 1,3,{1,3} - 3x 1,4,{1,4} - 2,3,{2,3} + 3x 2,4,{2,4}
 
@@ -2320,7 +2344,7 @@ def _latex_kinematic_factor(K: sym.Expr) -> str:
     return "\\frac{" + _K_text_to_latex(str(numerator)) + "}{ " + _K_text_to_latex(str(denominator)) + "}"
 
 
-def latexO_from_diracO(operatorO: sym.core.add.Add, X: str) -> str:
+def latexO_from_diracO(operatorO: sym.Expr, X: str) -> str:
     """Convert the symbolic operator expression to a LaTeX-printable string.
 
     Monomials are sorted by their multi-index value and formatted using the
@@ -2332,7 +2356,9 @@ def latexO_from_diracO(operatorO: sym.core.add.Add, X: str) -> str:
 
     Parameters
     ----------
-    operatorO : sympy expression
+    operatorO : sympy.Expr
+        The operator expression Σ c_{i₁…iₙ} O^X_{i₁…iₙ}, as built by ``symO_from_Cgmat``
+        (``Operator.O``), not the Dirac matrix of ``diracO_from_cgmat``.
     X : str
 
     Returns
@@ -2941,7 +2967,7 @@ def operator_show(
 
     # pylatex is an optional dependency; raise a helpful error if missing
     if not _PYLATEX_AVAILABLE:
-        raise ImportError("pylatex is required for operator_show(). Install it with: pip install pylatex")
+        raise ImportError('pylatex is required for operator_show(). Install it with: pip install "h4lat[full]"')
     start = time.time()
 
     # The selected (X, number of derivatives) groups.  This also validates X, nder and keys
@@ -3033,7 +3059,7 @@ def operator_show(
         section = Section(f"X={x}, n={n} ({n_der} derivative{'s' if n_der != 1 else ''})", numbering=False)
 
         # Loop over the irrep / multiplicity-block sub-keys within this (n, x)
-        for irrep, imul in operators_dict[(n, x)].keys():
+        for irrep, imul in operators_dict[(n, x)]:
 
             # Collect per-operator properties to determine the block-wide value
             # (or flag it as 'mixed' when operators in the block disagree)
@@ -3322,8 +3348,11 @@ def h5_to_operator_list(file_path: str) -> list[Operator]:
 
 if __name__ == "__main__":
     # Default to max_nder=3, matching the bundled operator database shipped with the package.
-    # Override by passing an integer as the first CLI argument: python moments_operator.py 2
-    # The second argument is the lattice group (default H4): python moments_operator.py 3 honeycomb
+    # Override by passing an integer as the first CLI argument: python -m h4lat.moments_operator 2
+    # The second argument is the lattice group (default H4): python -m h4lat.moments_operator 3 honeycomb
+    # (-m runs the file as a module of the package h4lat: run as a script, python moments_operator.py, it stops at
+    # its relative imports, from .cg_calculator import ….  Python warns that h4lat.moments_operator is already in
+    # sys.modules, because h4lat/__init__.py imports it first: the warning is harmless here.)
     max_nder = 3
     if len(sys.argv) > 1:
         try:
